@@ -73,7 +73,7 @@ jobs:
           elan toolchain install "$(cat lean-toolchain)"
 
       - name: Install & cache turbo-lean
-        uses: Th0rgal/turbo-lean@18a073501cf11aa2a4c4e46ffb0288f6d4c41bb2
+        uses: Th0rgal/turbo-lean@2bd3ff35df4745a8ca9c644b08793199ab6280b2
         with:
           project-dir: "."
           command: cache-only
