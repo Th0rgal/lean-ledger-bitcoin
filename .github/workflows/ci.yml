@@ -3,16 +3,36 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   proofs:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LEAN_LEDGER_BITCOIN_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/lean-ledger-bitcoin' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
       TURBO_LEAN_NO_DAEMON: "1"
       TURBO_LEAN_TELEMETRY: "off"
+      LAKE_ARTIFACT_CACHE: "false"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Determine cache write trust
+        id: cache-trust
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          IS_FORK: ${{ github.event.repository.fork }}
+        run: |
+          if [ "$IS_FORK" = "false" ] && { [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; } && [ "$REF" = "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "trusted_cache_write=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "trusted_cache_write=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Configure TURBO_LEAN_HOME
         run: |
@@ -22,25 +42,26 @@ jobs:
       - name: Coverage gate (exports, statements, call sites)
         run: python3 scripts/check_kernel_spec.py
 
-      - name: Cache elan & Lean build artifacts
-        uses: actions/cache@v4
+      - name: Restore elan & Lean build artifacts cache
+        id: cache-lean
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.elan
             .lake/build
-          key: lean-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json', 'Spec.lean', 'InternalSpec.lean', 'InternalSpec/**/*.lean', 'BitcoinLedger.lean', 'BitcoinLedger/**/*.lean', 'Proofs.lean', 'Proofs/**/*.lean', 'Tests.lean', 'Tests/**/*.lean') }}
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', 'lake-manifest.json', 'Spec.lean', 'InternalSpec.lean', 'InternalSpec/**/*.lean', 'BitcoinLedger.lean', 'BitcoinLedger/**/*.lean', 'Proofs.lean', 'Proofs/**/*.lean', 'Tests.lean', 'Tests/**/*.lean') }}
           restore-keys: |
-            lean-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
+            lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-
 
-      - name: Cache turbo-lean CAS (TURBO_LEAN_HOME)
-        uses: actions/cache@v4
+      - name: Restore turbo-lean CAS cache (TURBO_LEAN_HOME)
+        id: cache-cas
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.TURBO_LEAN_HOME }}
-          key: turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json', 'Spec.lean', 'InternalSpec.lean', 'InternalSpec/**/*.lean', 'BitcoinLedger.lean', 'BitcoinLedger/**/*.lean', 'Proofs.lean', 'Proofs/**/*.lean', 'Tests.lean', 'Tests/**/*.lean') }}
+          key: turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', 'lake-manifest.json', 'Spec.lean', 'InternalSpec.lean', 'InternalSpec/**/*.lean', 'BitcoinLedger.lean', 'BitcoinLedger/**/*.lean', 'Proofs.lean', 'Proofs/**/*.lean', 'Tests.lean', 'Tests/**/*.lean') }}
           restore-keys: |
-            turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+            turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', 'lake-manifest.json') }}-
             turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-
-            turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install elan and Lean toolchain
         run: |
@@ -52,7 +73,7 @@ jobs:
           elan toolchain install "$(cat lean-toolchain)"
 
       - name: Install & cache turbo-lean
-        uses: Th0rgal/turbo-lean@c5c84b1d02b1c42ef6dfbe9f088f9a1705df1388
+        uses: Th0rgal/turbo-lean@18a073501cf11aa2a4c4e46ffb0288f6d4c41bb2
         with:
           project-dir: "."
           command: cache-only
@@ -71,8 +92,24 @@ jobs:
           turbo-lean build Tests.AxiomAudit --project-dir .
 
       - name: Prune turbo-lean CAS before cache save
-        if: always()
+        if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
         run: |
           if command -v turbo-lean >/dev/null 2>&1 && [ -d "$TURBO_LEAN_HOME" ]; then
             turbo-lean --json gc --max-reclaimable-bytes 2147483648 || true
           fi
+
+      - name: Save elan & Lean build artifacts cache
+        if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' && steps.cache-lean.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.elan
+            .lake/build
+          key: lean-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', 'lake-manifest.json', 'Spec.lean', 'InternalSpec.lean', 'InternalSpec/**/*.lean', 'BitcoinLedger.lean', 'BitcoinLedger/**/*.lean', 'Proofs.lean', 'Proofs/**/*.lean', 'Tests.lean', 'Tests/**/*.lean') }}
+
+      - name: Save turbo-lean CAS cache (TURBO_LEAN_HOME)
+        if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' && steps.cache-cas.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TURBO_LEAN_HOME }}
+          key: turbo-lean-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', 'lake-manifest.json', 'Spec.lean', 'InternalSpec.lean', 'InternalSpec/**/*.lean', 'BitcoinLedger.lean', 'BitcoinLedger/**/*.lean', 'Proofs.lean', 'Proofs/**/*.lean', 'Tests.lean', 'Tests/**/*.lean') }}
