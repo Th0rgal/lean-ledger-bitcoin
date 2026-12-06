@@ -28,7 +28,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IS_FORK: ${{ github.event.repository.fork }}
         run: |
-          if [ "$IS_FORK" = "false" ] && { [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; } && [ "$REF" = "refs/heads/${DEFAULT_BRANCH}" ]; then
+          if [ "$IS_FORK" = "false" ] && [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/${DEFAULT_BRANCH}" ]; then
             echo "trusted_cache_write=true" >> "$GITHUB_OUTPUT"
           else
             echo "trusted_cache_write=false" >> "$GITHUB_OUTPUT"
@@ -72,24 +72,13 @@ jobs:
           export PATH="$HOME/.elan/bin:$PATH"
           elan toolchain install "$(cat lean-toolchain)"
 
-      - name: Install & cache turbo-lean
+      - name: Build proofs & axiom audit via turbo-lean (with post-build .tlpack cache)
         uses: Th0rgal/turbo-lean@2bd3ff35df4745a8ca9c644b08793199ab6280b2
         with:
           project-dir: "."
-          command: cache-only
+          command: build
+          targets: "Proofs Tests.AxiomAudit"
           cache-key-prefix: "turbo-lean-tlpack"
-
-      - name: Build proofs
-        run: |
-          export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p "$TURBO_LEAN_HOME"
-          turbo-lean build Proofs --project-dir .
-
-      - name: Axiom audit
-        run: |
-          export PATH="$HOME/.elan/bin:$PATH"
-          mkdir -p "$TURBO_LEAN_HOME"
-          turbo-lean build Tests.AxiomAudit --project-dir .
 
       - name: Prune turbo-lean CAS before cache save
         if: ${{ success() && steps.cache-trust.outputs.trusted_cache_write == 'true' }}
